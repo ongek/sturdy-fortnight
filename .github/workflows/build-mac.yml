@@ -8,15 +8,6 @@ jobs:
   build-a20pro:
     runs-on: xcode-27
     steps:
-      - name: Inject A20 Clang Toolchain
-        run: |
-          echo "=== Downloading A20 Toolchain ==="
-          curl -L -o /tmp/toolchain.tar.gz https://github.com/ongek/sturdy-fortnight/releases/download/toolchain/a20_toolchain.tar.gz
-          echo "=== Extracting Toolchain ==="
-          sudo tar -xzf /tmp/toolchain.tar.gz -C /Applications/Xcode.app/Contents/Developer/Toolchains/
-          rm /tmp/toolchain.tar.gz
-          echo "=== Verify apple-a20 support ==="
-          xcrun clang -target arm64-apple-ios -mcpu=help /dev/null 2>&1 | grep apple-a20
 
       - name: Show System Info & Clang Version
         run: |
