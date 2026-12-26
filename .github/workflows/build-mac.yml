@@ -1,4 +1,4 @@
-name: Build MilkyWay A20 Pro iOS Native
+name: Build MilkyWay A20 Pro iOS Native (Maximum Performance)
 
 on:
   push:
@@ -10,22 +10,33 @@ jobs:
     steps:
       - name: Inject A20 Clang Toolchain
         run: |
-          curl -L -o /tmp/toolchain.tar.gz \
-            https://github.com
+          echo "=== Downloading A20 Toolchain ==="
+          curl -L -o /tmp/toolchain.tar.gz https://github.com/ongek/sturdy-fortnight/releases/download/toolchain/a20_toolchain.tar.gz
+          echo "=== Extracting Toolchain ==="
           sudo tar -xzf /tmp/toolchain.tar.gz -C /Applications/Xcode.app/Contents/Developer/Toolchains/
           rm /tmp/toolchain.tar.gz
+          echo "=== Verify apple-a20 support ==="
           xcrun clang -target arm64-apple-ios -mcpu=help /dev/null 2>&1 | grep apple-a20
+
+      - name: Show System Info & Clang Version
+        run: |
+          uname -a
+          clang --version
+          xcrun --sdk iphoneos --show-sdk-path
 
       - name: Install Dependencies
         run: |
           brew install cmake autoconf automake libtool
+
+      - name: Configure Git for Legacy Submodules
+        run: |
           git config --global url."https://".insteadOf git://
 
-      - name: Clone MilkyWay Source
+      - name: Clone MilkyWay@home Source
         run: |
-          git clone --depth 1 --recurse-submodules https://github.com source
+          git clone --depth 1 --recurse-submodules https://github.com/Milkyway-at-home/milkywayathome_client.git source
 
-      - name: Build BOINC Static Libraries
+      - name: Build BOINC Libraries (iOS arm64 tuned for A20 Pro)
         run: |
           cd source/boinc/boinc
           mkdir -p "$HOME/bin"
@@ -48,75 +59,80 @@ jobs:
           #endif
           """
           for root, _, files in os.walk("."):
-              for f in files:
-                  p = os.path.join(root, f)
-                  if ("/mac/" in p or p.startswith("./mac/")) and f.endswith((".cpp", ".c", ".m", ".mm")):
-                      open(p, "w").write(dummy)
-                  elif f.endswith((".cpp", ".c", ".h")):
-                      c = open(p, encoding="utf-8", errors="ignore").read()
+              for file in files:
+                  fpath = os.path.join(root, file)
+                  if ("/mac/" in fpath or fpath.startswith("./mac/")) and file.endswith((".cpp", ".c", ".m", ".mm")):
+                      open(fpath, "w", encoding="utf-8").write(dummy)
+                  elif file.endswith((".cpp", ".c", ".h")):
+                      c = open(fpath, encoding="utf-8", errors="ignore").read()
                       c = re.sub(r"#\s*include\s*<(Carbon|CoreServices|IOKit)/", r"// #include <\1/", c)
-                      open(p, "w", encoding="utf-8").write(c.replace("NXEventHandle", "void*"))
+                      open(fpath, "w", encoding="utf-8").write(c.replace("NXEventHandle", "void*"))
 
           if os.path.exists("lib/procinfo_mac.cpp"):
-              open("lib/procinfo_mac.cpp", "a").write("\nchar *brandName[5] = {(char*)\"BOINC\", (char*)\"BOINC\", (char*)\"BOINC\", (char*)\"BOINC\", (char*)\"BOINC\"};\n")
+              open("lib/procinfo_mac.cpp", "a", encoding="utf-8").write("\nchar *brandName[5] = {(char*)\"BOINC\", (char*)\"BOINC\", (char*)\"BOINC\", (char*)\"BOINC\", (char*)\"BOINC\"};\n")
           if os.path.exists("lib/diagnostics.cpp"):
-              c = open("lib/diagnostics.cpp").read().replace("PrintBacktrace();", "// PrintBacktrace();")
-              open("lib/diagnostics.cpp", "w").write(c)
+              open("lib/diagnostics.cpp", "w", encoding="utf-8").write(open("lib/diagnostics.cpp", encoding="utf-8").read().replace("PrintBacktrace();", "// PrintBacktrace();"))
           if os.path.exists("api/boinc_api.cpp"):
-              c = open("api/boinc_api.cpp").read()
-              c = c.replace("int boinc_finish(int status) {", "extern \"C\" __attribute__((weak)) void nebula_force_exit(int);\nint boinc_finish(int status) {\n if (nebula_force_exit) nebula_force_exit(status);\n exit(status);", 1)
-              c = c.replace("int boinc_fraction_done(double x) {", "extern \"C\" __attribute__((weak)) void nebula_direct_progress(double);\nint boinc_fraction_done(double x) {\n if (nebula_direct_progress) nebula_direct_progress(x);", 1)
-              open("api/boinc_api.cpp", "w").write(c)
+              c = open("api/boinc_api.cpp", "r", encoding="utf-8").read()
+              c = c.replace("int boinc_finish(int status) {", "extern \"C\" __attribute__((weak)) void nebula_force_exit(int);\nint boinc_finish(int status) {\n    if (nebula_force_exit) nebula_force_exit(status);\n    exit(status);", 1)
+              c = c.replace("int boinc_fraction_done(double x) {", "extern \"C\" __attribute__((weak)) void nebula_direct_progress(double);\nint boinc_fraction_done(double x) {\n    if (nebula_direct_progress) nebula_direct_progress(x);", 1)
+              open("api/boinc_api.cpp", "w", encoding="utf-8").write(c)
           '
 
           IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           ./_autosetup
-          ./configure --host=arm-apple-darwin --disable-server --disable-client --disable-manager --enable-libraries --disable-shared --enable-static \
+          ./configure \
+            --host=arm-apple-darwin \
+            --disable-server \
+            --disable-client \
+            --disable-manager \
+            --enable-libraries \
+            --disable-shared \
+            --enable-static \
             CFLAGS="-O3 -mcpu=apple-a20 -target arm64-apple-ios27.0 -isysroot $IOS_SDK -flto=thin -Wno-error" \
             CXXFLAGS="-O3 -mcpu=apple-a20 -target arm64-apple-ios27.0 -isysroot $IOS_SDK -flto=thin -Wno-error"
           make -C lib -j$(sysctl -n hw.ncpu)
           make -C api -j$(sysctl -n hw.ncpu)
-
-      - name: Patch & Configure MilkyWay N-Body
+      - name: Configure MilkyWay CMake for dylib
         run: |
           cd "$GITHUB_WORKSPACE/source"
           sed -i '' 's/cmake_minimum_required(VERSION [0-9.]*)/cmake_minimum_required(VERSION 3.5)/g' CMakeLists.txt
-          sed -i '' 's/message(FATAL_ERROR.*OS X SDK.*/# bypass sdk check/g' cmake_modules/SpecialLibs.cmake
+          sed -i '' 's/message(FATAL_ERROR.*OS X SDK.*/# bypass ancient sdk check/g' cmake_modules/SpecialLibs.cmake
 
           python3 -c '
           import os
           ws = os.environ["GITHUB_WORKSPACE"]
 
           p_orb = os.path.join(ws, "source/nbody/src/nbody_orbit_integrator.c")
-          c = open(p_orb).read()
+          c = open(p_orb, "r", encoding="utf-8").read()
           for pat in ["while (t < t_end)", "while (t > t_end)"]:
               if pat in c:
                   idx = c.find("{", c.find(pat))
                   hook = "\nextern \"C\" __attribute__((weak)) void nebula_direct_progress(double);\nif (nebula_direct_progress) nebula_direct_progress(-1.0);\n"
-                  open(p_orb, "w").write(c[:idx+1] + hook + c[idx+1:])
+                  open(p_orb, "w", encoding="utf-8").write(c[:idx+1] + hook + c[idx+1:])
                   break
 
           p_lua = os.path.join(ws, "source/lua/src/loslib.c")
-          open(p_lua, "w").write(open(p_lua).read().replace("system(luaL_optstring(L, 1, NULL))", "-1"))
+          open(p_lua, "w", encoding="utf-8").write(open(p_lua, "r", encoding="utf-8").read().replace("system(luaL_optstring(L, 1, NULL))", "-1"))
 
           p_main = os.path.join(ws, "source/nbody/src/main.c")
-          m = open(p_main).read()
+          m = open(p_main, "r", encoding="utf-8").read()
           m = m.replace("int main(int argc, char **argv)", "__attribute__((visibility(\"default\"))) int milkyway_nbody_entry(int argc, char **argv)")
           m = m.replace("int main(int argc, char *argv[])", "__attribute__((visibility(\"default\"))) int milkyway_nbody_entry(int argc, char **argv)")
-          open(p_main, "w").write(m)
+          open(p_main, "w", encoding="utf-8").write(m)
 
           p_crypt = os.path.join(ws, "source/boinc/boinc/lib/crypt.cpp")
           if os.path.exists(p_crypt):
-              open(p_crypt, "w").write(open(p_crypt).read().replace("subj = X509_get_subject_name(cert);", "subj = (X509_NAME*)X509_get_subject_name(cert);"))
+              open(p_crypt, "w", encoding="utf-8").write(open(p_crypt, "r", encoding="utf-8").read().replace("subj = X509_get_subject_name(cert);", "subj = (X509_NAME*)X509_get_subject_name(cert);"))
           '
 
-          sed -i '' 's/add_executable(\s*milkyway_nbody/add_library(milkyway_nbody SHARED/g' nbody/CMakeLists.txt
-          sed -i '' 's/add_executable(\s*\${NBODY_BIN_NAME}/add_library(\${NBODY_BIN_NAME} SHARED/g' nbody/CMakeLists.txt
+          sed -i '' 's/add_executable(\s*milkyway_nbody/add_library(milkyway_nbody SHARED/g' "$GITHUB_WORKSPACE/source/nbody/CMakeLists.txt"
+          sed -i '' 's/add_executable(\s*\${NBODY_BIN_NAME}/add_library(\${NBODY_BIN_NAME} SHARED/g' "$GITHUB_WORKSPACE/source/nbody/CMakeLists.txt"
 
-          mkdir -p build && cd build
+          rm -rf build && mkdir -p build && cd build
           IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          ARCH_FLAGS="-O3 -mcpu=apple-a20 -target arm64-apple-ios27.0 -isysroot $IOS_SDK -flto=thin -falign-functions=64"
-          PERMISSIVE="-Wno-incompatible-function-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-deprecated-non-prototype -Wno-error"
+          CLANG_PERMISSIVE="-Wno-incompatible-function-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-deprecated-non-prototype -Wno-error"
+          A20_FLAGS="-O3 -mcpu=apple-a20 -target arm64-apple-ios27.0 -isysroot $IOS_SDK -flto=thin -falign-functions=64"
 
           cmake .. \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
@@ -128,20 +144,27 @@ jobs:
             -DNBODY_OPENMP=OFF \
             -DNBODY_GL=OFF \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS="$ARCH_FLAGS $PERMISSIVE" \
-            -DCMAKE_CXX_FLAGS="$ARCH_FLAGS $PERMISSIVE"
+            -DCMAKE_C_FLAGS="$A20_FLAGS $CLANG_PERMISSIVE" \
+            -DCMAKE_CXX_FLAGS="$A20_FLAGS $CLANG_PERMISSIVE"
 
-      - name: Build & Upload dylib
+      - name: Build MilkyWay N-Body dylib
         run: |
           cd "$GITHUB_WORKSPACE/source/build"
-          find . -name "link.txt" | while read -r lf; do
-            sed -i '' -e 's/-Wl,--start-group//g' -e 's/-Wl,--end-group//g' -e 's/-libstdc++//g' -e 's/-static//g' "$lf"
-            grep -q "/ar " "$lf" || sed -i '' 's/$/ -Wl,-undefined,dynamic_lookup/g' "$lf"
+          find . -name "link.txt" | while read -r linkfile; do
+            sed -i '' -e 's/-Wl,--start-group//g' -e 's/-Wl,--end-group//g' -e 's/-libstdc++//g' -e 's/-static//g' "$linkfile"
+            if ! grep -q "/ar " "$linkfile"; then
+              sed -i '' 's/$/ -Wl,-undefined,dynamic_lookup/g' "$linkfile"
+            fi
           done
-          make -j$(sysctl -n hw.ncpu)
+          make -j$(sysctl -n hw.ncpu) || make VERBOSE=1
+          DYLIB_FILE=$(find . -name "*milkyway_nbody*.dylib" | head -n 1)
+          ls -lh "$DYLIB_FILE"
+          file "$DYLIB_FILE"
 
-      - name: Upload Artifact
+      - name: Upload A20 Pro dylib
         uses: actions/upload-artifact@v4
+        if: success()
         with:
           name: milkyway_nbody_a20pro_dylib
-          path: source/build/**/*milkyway_nbody*.dylib
+          path: |
+            source/build/**/*milkyway_nbody*.dylib
