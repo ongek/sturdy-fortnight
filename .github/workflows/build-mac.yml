@@ -1,4 +1,4 @@
-name: Build MilkyWay A20 Pro iOS Native (Maximum Performance)
+name: Build MilkyWay A20 Pro iOS Native (v1.96 & v1.97 Dual Engine)
 
 on:
   push:
@@ -7,6 +7,9 @@ on:
 jobs:
   build-a20pro:
     runs-on: xcode-27
+    strategy:
+      matrix:
+        version: ["1.96", "1.97"]
     steps:
 
       - name: Show System Info & Clang Version
@@ -23,9 +26,24 @@ jobs:
         run: |
           git config --global url."https://".insteadOf git://
 
-      - name: Clone MilkyWay@home Source
+      - name: Clone MilkyWay@home Source (${{ matrix.version }})
         run: |
-          git clone --depth 1 --recurse-submodules https://github.com/Milkyway-at-home/milkywayathome_client.git source
+          git clone https://github.com/Milkyway-at-home/milkywayathome_client.git source
+          cd source
+          if [ "${{ matrix.version }}" = "1.96" ]; then
+            # v1.96 タグまたは該当コミットをチェックアウト（タグ名バリエーションに対応）
+            TAG=$(git tag -l "*1.96*" "*1_96*" | head -n 1)
+            if [ -n "$TAG" ]; then
+              echo "Checking out tag: $TAG"
+              git checkout "$TAG"
+            else
+              # タグが見つからない場合は CMakeLists.txt 等から 1.96 のコミットを検索
+              COMMIT=$(git log --all --grep="1.96" -n 1 --format="%H")
+              echo "Checking out commit: $COMMIT"
+              git checkout "$COMMIT"
+            fi
+          fi
+          git submodule update --init --recursive
 
       - name: Build BOINC Libraries (iOS arm64 tuned for A20 Pro)
         run: |
@@ -84,6 +102,7 @@ jobs:
             CXXFLAGS="-O3 -mcpu=apple-a20 -target arm64-apple-ios27.0 -isysroot $IOS_SDK -flto=thin -Wno-error"
           make -C lib -j$(sysctl -n hw.ncpu)
           make -C api -j$(sysctl -n hw.ncpu)
+
       - name: Configure MilkyWay CMake for dylib
         run: |
           cd "$GITHUB_WORKSPACE/source"
@@ -106,10 +125,11 @@ jobs:
           p_lua = os.path.join(ws, "source/lua/src/loslib.c")
           open(p_lua, "w", encoding="utf-8").write(open(p_lua, "r", encoding="utf-8").read().replace("system(luaL_optstring(L, 1, NULL))", "-1"))
 
+          # ★ main() シンボルを default visibility にして dlsym(handle, "main") で直接呼べるようにする
           p_main = os.path.join(ws, "source/nbody/src/main.c")
           m = open(p_main, "r", encoding="utf-8").read()
-          m = m.replace("int main(int argc, char **argv)", "__attribute__((visibility(\"default\"))) int milkyway_nbody_entry(int argc, char **argv)")
-          m = m.replace("int main(int argc, char *argv[])", "__attribute__((visibility(\"default\"))) int milkyway_nbody_entry(int argc, char **argv)")
+          m = m.replace("int main(int argc, char **argv)", "__attribute__((visibility(\"default\"))) int main(int argc, char **argv)")
+          m = m.replace("int main(int argc, char *argv[])", "__attribute__((visibility(\"default\"))) int main(int argc, char **argv)")
           open(p_main, "w", encoding="utf-8").write(m)
 
           p_crypt = os.path.join(ws, "source/boinc/boinc/lib/crypt.cpp")
@@ -149,13 +169,14 @@ jobs:
           done
           make -j$(sysctl -n hw.ncpu) || make VERBOSE=1
           DYLIB_FILE=$(find . -name "*milkyway_nbody*.dylib" | head -n 1)
-          ls -lh "$DYLIB_FILE"
-          file "$DYLIB_FILE"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$DYLIB_FILE" "$GITHUB_WORKSPACE/dist/libmilkyway_nbody_${{ matrix.version }}.dylib"
+          ls -lh "$GITHUB_WORKSPACE/dist/"
+          file "$GITHUB_WORKSPACE/dist/libmilkyway_nbody_${{ matrix.version }}.dylib"
 
-      - name: Upload A20 Pro dylib
+      - name: Upload A20 Pro dylib (${{ matrix.version }})
         uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: milkyway_nbody_a20pro_dylib
-          path: |
-            source/build/**/*milkyway_nbody*.dylib
+          name: milkyway_nbody_a20pro_${{ matrix.version }}
+          path: dist/libmilkyway_nbody_${{ matrix.version }}.dylib
